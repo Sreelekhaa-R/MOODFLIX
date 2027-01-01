@@ -1,8 +1,10 @@
-from flask import Flask, render_template, request, redirect, session, flash
+
+from flask import Flask, render_template, request, redirect, session, flash, url_for
 import database
-from recommendation import recommend_by_mood
+from recommendation import recommend_by_mood, recommend
 from tmdb import get_movie_poster, get_trending_movies, search_movies, get_movie_details
 from werkzeug.security import generate_password_hash, check_password_hash
+
 app = Flask(__name__)
 
 app.secret_key = "moodflix_secret_key"
@@ -15,7 +17,6 @@ database.create_table()
 @app.route('/')
 def home():
     return render_template('register.html')
-
 
 
 # Registration
@@ -47,13 +48,11 @@ def register():
 
         except Exception as e:
 
-           print("REGISTRATION ERROR:", repr(e))
+            print("REGISTRATION ERROR:", repr(e))
 
-           flash("Registration failed. Please try again.", "error")
+            flash("Registration failed. Please try again.", "error")
 
         return redirect('/register')
-
-            
 
     return render_template('register.html')
 
@@ -76,10 +75,11 @@ def login():
             return redirect('/dashboard')
 
         else:
-            return """
-            <h3>Invalid username or password!</h3>
-            <a href="/login">Try Again</a>
-            """
+
+            return render_template(
+                'login.html',
+                error="Invalid username or password!"
+            )
 
     return render_template('login.html')
 
@@ -101,7 +101,7 @@ def dashboard():
     return redirect('/login')
 
 
-
+# Mood-Based Movie Recommendations
 @app.route('/mood/<mood>')
 def select_mood(mood):
 
@@ -133,6 +133,8 @@ def select_mood(mood):
         mood=mood,
         favourite_titles=favourite_titles
     )
+
+
 # Add Movie to Favourites
 @app.route('/add_favourite/<movie_title>')
 def add_favourite(movie_title):
@@ -147,6 +149,7 @@ def add_favourite(movie_title):
 
     return redirect(request.referrer or '/dashboard')
 
+
 # My Favourites
 @app.route('/favourites')
 def favourites():
@@ -160,14 +163,30 @@ def favourites():
 
     for movie in favourites:
 
+        title = movie[0]
+
+        # Get movie information from TMDB
+        search_results = search_movies(title)
+
+        movie_id = None
+        poster = None
+
+        if search_results:
+
+            movie_id = search_results[0]['id']
+            poster = search_results[0]['poster']
+
         movie_data = {
-            'title': movie[0],
-            'poster': get_movie_poster(movie[0])
+            'id': movie_id,
+            'title': title,
+            'poster': poster
         }
 
         movies.append(movie_data)
 
     return render_template('favourites.html', movies=movies)
+
+
 # Remove Movie from Favourites
 @app.route('/remove_favourite/<movie_title>', methods=['POST'])
 def remove_favourite(movie_title):
@@ -181,13 +200,8 @@ def remove_favourite(movie_title):
     )
 
     return redirect('/favourites')
-# Logout
-@app.route('/logout')
-def logout():
 
-    session.pop('username', None)
 
-    return redirect('/login')
 # Movie Search
 @app.route('/search')
 def search():
@@ -201,6 +215,19 @@ def search():
 
     if query:
         movies = search_movies(query)
+
+        # Get user's favourite movies
+        favourites = database.get_favourites(session['username'])
+
+        favourite_titles = [movie[0] for movie in favourites]
+
+        # Check whether each searched movie is a favourite
+        for movie in movies:
+
+            if movie['title'] in favourite_titles:
+                movie['is_favourite'] = True
+            else:
+                movie['is_favourite'] = False
 
     return render_template(
         'search.html',
@@ -216,11 +243,28 @@ def movie_details(movie_id):
     if 'username' not in session:
         return redirect('/login')
 
+    # Get movie details from TMDB
     movie = get_movie_details(movie_id)
 
     if not movie:
         return "Movie not found!"
 
+    # Get similar movie recommendations from our dataset
+    recommended_titles = recommend(movie['title'])
+
+    # Fetch posters from TMDB
+    similar_movies = []
+
+    for title in recommended_titles:
+
+        poster = get_movie_poster(title)
+
+        similar_movies.append({
+            'title': title,
+            'poster': poster
+        })
+
+    # Submit review
     if request.method == 'POST':
 
         rating = request.form.get('rating', type=int)
@@ -236,15 +280,20 @@ def movie_details(movie_id):
                 review
             )
 
-            return redirect(f'/movie/{movie_id}')
+            return redirect(url_for('movie_details', movie_id=movie_id))
 
+    # Get existing reviews
     reviews = database.get_reviews(movie_id)
 
     return render_template(
         'movie_details.html',
         movie=movie,
-        reviews=reviews
+        reviews=reviews,
+        similar_movies=similar_movies
     )
+
+
+# My Reviews
 @app.route('/my_reviews')
 def my_reviews():
 
@@ -257,6 +306,16 @@ def my_reviews():
         'my_reviews.html',
         reviews=reviews
     )
+
+
+# Logout
+@app.route('/logout')
+def logout():
+
+    session.pop('username', None)
+
+    return redirect('/login')
+
 
 if __name__ == '__main__':
     app.run(debug=True)

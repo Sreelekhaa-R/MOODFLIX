@@ -106,6 +106,7 @@ def get_favourites(username):
     con.close()
 
     return movies
+
 def remove_favourite(username, movie_title):
 
     con = sqlite3.connect("moodflix.db")
